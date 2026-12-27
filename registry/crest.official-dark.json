@@ -1,0 +1,28 @@
+{
+  "registrySchemaVersion": 1,
+  "id": "crest.official-dark",
+  "name": "Crest Official Dark",
+  "publisher": "crest-ide",
+  "description": "The official dark theme for Crest IDE, following the editor's built-in Dark palette.",
+  "category": "theme",
+  "tags": ["dark", "official", "theme"],
+  "license": "MIT",
+  "repository": "https://github.com/Crest-IDE/Extensions",
+  "homepage": "https://github.com/Crest-IDE/Extensions/tree/main/themes/crest-official-dark",
+  "yanked": false,
+  "versions": [
+    {
+      "version": "1.0.0",
+      "publishedAt": "2026-12-27T15:19:20Z",
+      "downloadUrl": "https://github.com/Crest-IDE/Extensions/releases/download/v1.0.0/crest.official-dark-1.0.0.cpm",
+      "sha256": "df95d6fe580555c31a05f05abee8fc82201b5617ce9d0adf683e4607dd62899c",
+      "sizeBytes": 1753,
+      "manifestSchemaVersion": 1,
+      "capabilities": [],
+      "minCrestVersion": "0.2.3",
+      "maxCrestVersion": null,
+      "changelogUrl": "https://github.com/Crest-IDE/Extensions/releases/tag/v1.0.0",
+      "yanked": false
+    }
+  ]
+}
