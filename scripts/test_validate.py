@@ -674,5 +674,154 @@ class WorkflowRegressionTests(unittest.TestCase):
             self.assertIn('--base-registry-dir "$BASE_REGISTRY_DIR"', text)
 
 
+class LocalCentralConsistencyTests(unittest.TestCase):
+    """R-1: sequential (local-header) and central-directory interpretations
+    must agree exactly; any divergence means two correct parsers extract
+    different archives from the same bytes."""
+
+    @staticmethod
+    def _manifest(caps=()):
+        return json.dumps({
+            "schemaVersion": 1, "id": "acme.hello", "name": "Hello",
+            "version": "1.0.0", "main": "main.js", "capabilities": list(caps),
+        }).encode()
+
+    @staticmethod
+    def _raw_local(name, data):
+        import binascii as _binascii
+        import zlib as _zlib
+        nb = name.encode()
+        crc = _binascii.crc32(data) & 0xFFFFFFFF
+        co = _zlib.compressobj(6, _zlib.DEFLATED, -15)
+        comp = co.compress(data) + co.flush()
+        raw = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 8, 0, 0,
+                          crc, len(comp), len(data), len(nb), 0) + nb + comp
+        return raw, crc, len(comp), len(data)
+
+    @classmethod
+    def _assemble(cls, locals_, centrals):
+        """locals_: [(name, data)]; centrals: [(central_name, local_idx, overrides)]"""
+        blob = bytearray()
+        offsets, metas = [], []
+        for name, data in locals_:
+            raw, crc, cs, us = cls._raw_local(name, data)
+            offsets.append(len(blob))
+            metas.append((crc, cs, us))
+            blob += raw
+        cd_start = len(blob)
+        cd = bytearray()
+        for cname, idx, overrides in centrals:
+            crc, cs, us = metas[idx]
+            crc = overrides.get("crc", crc)
+            cs = overrides.get("comp_size", cs)
+            us = overrides.get("file_size", us)
+            offset = overrides.get("offset", offsets[idx])
+            cd += struct.pack(
+                "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 8, 0, 0,
+                crc, cs, us, len(cname.encode()), 0, 0, 0, 0, 0, offset,
+            ) + cname.encode()
+        blob += cd
+        blob += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(centrals),
+                            len(centrals), len(cd), cd_start, 0)
+        return bytes(blob)
+
+    def expected(self, caps=()):
+        return {"id": "acme.hello", "name": "Hello", "version": "1.0.0",
+                "manifestSchemaVersion": 1, "capabilities": list(caps)}
+
+    def test_hidden_sequential_entry_rejected(self):
+        # The R-1 exploit: central directory hides a second extension.json
+        # that sequential extractors (Crest installer) would land on disk.
+        data = self._assemble(
+            [("extension.json", self._manifest([])),
+             ("main.js", b"x"),
+             ("extension.json", self._manifest(["terminal:exec"]))],
+            [("extension.json", 0, {}), ("main.js", 1, {})],
+        )
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(any("sequential" in e and "central" in e for e in errors), errors)
+
+    def test_filename_mismatch_rejected(self):
+        data = self._assemble(
+            [("extension.json", self._manifest([])), ("main.js", b"x")],
+            [("extension.json", 0, {}), ("evil.js", 1, {})],
+        )
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(any("mismatch" in e and "name" in e for e in errors), errors)
+
+    def test_metadata_mismatch_rejected(self):
+        for overrides, label in [({"crc": 0xDEADBEEF}, "crc"),
+                                 ({"comp_size": 9999}, "compressed size"),
+                                 ({"file_size": 9999}, "uncompressed size")]:
+            data = self._assemble(
+                [("extension.json", self._manifest([])), ("main.js", b"x")],
+                [("extension.json", 0, {}), ("main.js", 1, overrides)],
+            )
+            _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+            self.assertTrue(any("mismatch" in e and label in e for e in errors),
+                            (label, errors))
+
+    def test_path_normalization_ambiguity_rejected(self):
+        # Local "./extension.json" vs central "extension.json": normalizers
+        # would collapse these, sequential writers would not agree.
+        data = self._assemble(
+            [("./extension.json", self._manifest([])), ("main.js", b"x")],
+            [("extension.json", 0, {}), ("main.js", 1, {})],
+        )
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(any("mismatch" in e for e in errors), errors)
+
+    def test_overlapping_offset_rejected(self):
+        data = self._assemble(
+            [("extension.json", self._manifest([])), ("main.js", b"x")],
+            [("extension.json", 0, {}), ("main.js", 0, {})],  # same offset twice
+        )
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(any("mismatch" in e for e in errors), errors)
+
+    def test_trailing_data_after_eocd_rejected(self):
+        data = make_cpm() + b"junk"
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(any("trailing data" in e for e in errors), errors)
+
+    def test_prepended_stub_rejected(self):
+        data = b"STUB" + make_cpm()
+        _, errors = v.inspect_cpm(io.BytesIO(data), expected=self.expected([]))
+        self.assertTrue(errors)
+
+    def test_truncated_archive_rejected(self):
+        data = make_cpm()
+        _, errors = v.inspect_cpm(io.BytesIO(data[:len(data) - 10]),
+                                  expected=self.expected([]))
+        self.assertTrue(errors)
+
+    def test_data_descriptor_package_accepted(self):
+        class NonSeekable(io.BytesIO):
+            def seekable(self):
+                return False
+
+            def seek(self, *args, **kwargs):
+                raise io.UnsupportedOperation("seek")
+
+        stream = NonSeekable()
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("extension.json", self._manifest([]).decode())
+            zf.writestr("main.js", "exports.activate = () => {};")
+        _, errors = v.inspect_cpm(io.BytesIO(stream.getvalue()),
+                                  expected=self.expected([]))
+        self.assertEqual(errors, [])
+
+    def test_valid_stored_and_directory_entries_accepted(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("extension.json", self._manifest([]).decode())
+            zf.writestr("main.js", "x")
+            zf.writestr("assets/", "")
+            zf.writestr("assets/data.txt", "hello")
+        _, errors = v.inspect_cpm(io.BytesIO(buf.getvalue()),
+                                  expected=self.expected([]))
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

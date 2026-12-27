@@ -16,12 +16,15 @@ offending file and field.
 from __future__ import annotations
 
 import argparse
+import binascii
 import hashlib
 import io
 import json
+import os
 import posixpath
 import re
 import stat
+import struct
 import sys
 import tempfile
 import urllib.error
@@ -663,6 +666,230 @@ def inspect_zip(zf, *, max_entries=MAX_ZIP_ENTRIES, max_uncompressed=MAX_UNCOMPR
     return names, errors
 
 
+def _zip64_extra_sizes(extra, file_size, comp_size):
+    """Resolve ZIP64 placeholder sizes from a local-header extra field."""
+    pos = 0
+    while pos + 4 <= len(extra):
+        field_id, field_size = struct.unpack_from("<HH", extra, pos)
+        pos += 4
+        body = extra[pos:pos + field_size]
+        if field_id == 0x0001:
+            offset = 0
+            needed = (8 if file_size == 0xFFFFFFFF else 0) + (8 if comp_size == 0xFFFFFFFF else 0)
+            if len(body) < needed:
+                raise ValueError("truncated ZIP64 extra field")
+            if file_size == 0xFFFFFFFF:
+                file_size = struct.unpack_from("<Q", body, offset)[0]
+                offset += 8
+            if comp_size == 0xFFFFFFFF:
+                comp_size = struct.unpack_from("<Q", body, offset)[0]
+            break
+        pos += field_size
+    return file_size, comp_size
+
+
+def _scan_local_entries(fh, max_decompressed=MAX_UNCOMPRESSED_BYTES):
+    """Sequential local-file-header scan (the interpretation a streaming
+    extractor such as Java ZipInputStream/Crest's installer uses), kept
+    independent of the central directory. Returns (entries, errors, end_pos,
+    total_size) where end_pos is the offset just past the last local entry
+    (or past the offending structure on error). Data-descriptor entries
+    (flag bit 3) are supported for DEFLATE by decompressing to find the
+    stream end (output is counted/discarded, capped); stored+descriptor
+    entries are rejected as ambiguous.
+    """
+    entries, errors = [], []
+    try:
+        fh.seek(0, 2)
+        total = fh.tell()
+    except Exception as exc:
+        return entries, [f"package: cannot scan archive structure: {exc}"], 0, 0
+
+    pos = 0
+    scanned_decompressed = 0
+    stop = False
+    while not stop:
+        fh.seek(pos)
+        sig = fh.read(4)
+        if sig == b"PK\x01\x02":
+            break
+        if sig == b"PK\x05\x06":
+            if pos != 0:
+                errors.append(f"package: sequential scan found end-of-central-directory at offset {pos} before any central directory")
+            break
+        if sig != b"PK\x03\x04":
+            errors.append(f"package: sequential scan expected a local file header at offset {pos}, found {sig!r}")
+            break
+        fh.seek(pos)
+        hdr = fh.read(30)
+        if len(hdr) < 30:
+            errors.append(f"package: truncated local file header at offset {pos}")
+            break
+        (_sig, _ver, flag, method, _mt, _md, crc, comp_size, file_size,
+         name_len, extra_len) = struct.unpack("<IHHHHHIIIHH", hdr)
+        name_bytes = fh.read(name_len)
+        extra = fh.read(extra_len)
+        if len(name_bytes) < name_len or len(extra) < extra_len:
+            errors.append(f"package: truncated local file header fields at offset {pos}")
+            break
+        try:
+            name = name_bytes.decode("utf-8") if flag & 0x800 else name_bytes.decode("cp437")
+        except UnicodeDecodeError as exc:
+            errors.append(f"package: undecodable entry name at offset {pos}: {exc}")
+            break
+        is_zip64 = file_size == 0xFFFFFFFF or comp_size == 0xFFFFFFFF
+        try:
+            file_size, comp_size = _zip64_extra_sizes(extra, file_size, comp_size)
+        except (ValueError, struct.error) as exc:
+            errors.append(f"package: malformed ZIP64 extra field for entry {name!r} at offset {pos}: {exc}")
+            break
+        data_start = pos + 30 + name_len + extra_len
+        if flag & 0x08:
+            # Data descriptor: sizes/CRC in the local header are unreliable
+            # (often zero); locate the stream end by decompressing.
+            if method != 8:
+                errors.append(
+                    f"package: entry {name!r} uses a data descriptor with compression method {method}; "
+                    "only DEFLATE data descriptors are supported"
+                )
+                break
+            decompressor = zlib.decompressobj(-15)
+            fed = produced = 0
+            actual_crc = 0
+            fh.seek(data_start)
+            try:
+                while not decompressor.eof:
+                    chunk = fh.read(_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        raise EOFError("truncated DEFLATE stream")
+                    fed += len(chunk)
+                    out = decompressor.decompress(chunk)
+                    produced += len(out)
+                    actual_crc = binascii.crc32(out, actual_crc)
+                    if scanned_decompressed + produced > max_decompressed:
+                        errors.append(f"package: decompression during sequential scan exceeds the {max_decompressed}-byte limit at entry {name!r}")
+                        stop = True
+                        break
+            except Exception as exc:
+                errors.append(f"package: cannot scan data-descriptor entry {name!r}: {exc}")
+                stop = True
+                break
+            if stop:
+                break
+            consumed = fed - len(decompressor.unused_data)
+            data_end = data_start + consumed
+            # Parse the trailing descriptor (signature optional).
+            width = 8 if is_zip64 else 4
+            fh.seek(data_end)
+            peek = fh.read(4)
+            desc_start = data_end + (4 if peek == b"PK\x07\x08" else 0)
+            fh.seek(desc_start)
+            desc = fh.read(3 * width)
+            if len(desc) < 3 * width:
+                errors.append(f"package: truncated data descriptor for entry {name!r}")
+                break
+            if width == 8:
+                desc_crc, desc_comp, desc_file = struct.unpack("<QQQ", desc)
+            else:
+                desc_crc, desc_comp, desc_file = struct.unpack("<III", desc)
+            if desc_crc != actual_crc or desc_comp != consumed or desc_file != produced:
+                errors.append(
+                    f"package: data descriptor for entry {name!r} disagrees with its DEFLATE stream "
+                    f"(descriptor crc={desc_crc:#x} comp={desc_comp} uncomp={desc_file}; "
+                    f"actual crc={actual_crc & 0xFFFFFFFF:#x} comp={consumed} uncomp={produced})"
+                )
+            scanned_decompressed += produced
+            entries.append({
+                "offset": pos, "name": name, "flag": flag, "method": method,
+                "crc": desc_crc, "comp_size": consumed, "file_size": produced,
+            })
+            pos = data_end + (4 if peek == b"PK\x07\x08" else 0) + 3 * width
+        else:
+            data_end = data_start + comp_size
+            if data_end > total:
+                errors.append(
+                    f"package: entry {name!r} at offset {pos} extends past end of archive "
+                    f"(data ends {data_end}, archive size {total})"
+                )
+                break
+            entries.append({
+                "offset": pos, "name": name, "flag": flag, "method": method,
+                "crc": crc, "comp_size": comp_size, "file_size": file_size,
+            })
+            pos = data_end
+        if len(entries) > MAX_ZIP_ENTRIES + 1:
+            errors.append(f"package: sequential scan found more than {MAX_ZIP_ENTRIES} local entries")
+            break
+
+    # The end-of-central-directory record must terminate exactly at EOF
+    # (trailing junk is invisible to sequential parsers but not to
+    # central-directory parsers searching backwards).
+    if total >= 22:
+        tail_len = min(total, 22 + 65535)
+        fh.seek(total - tail_len)
+        tail = fh.read(tail_len)
+        idx = tail.rfind(b"PK\x05\x06")
+        if idx < 0:
+            errors.append("package: no end-of-central-directory record found")
+        elif idx + 22 > len(tail):
+            errors.append("package: truncated end-of-central-directory record")
+        else:
+            comment_len = struct.unpack_from("<H", tail, idx + 20)[0]
+            eocd_end = (total - tail_len) + idx + 22 + comment_len
+            if eocd_end != total:
+                errors.append(
+                    f"package: trailing data after end-of-central-directory record ({total - eocd_end} bytes ignored by central-directory parsers)"
+                )
+    return entries, errors, pos, total
+
+
+def _compare_local_central(scan_entries, infos, central_start, scan_end):
+    """Single-consistent-interpretation policy: the sequential local view and
+    the central-directory view must agree exactly, entry by entry, in order.
+    Any disagreement means two correct parsers can extract different
+    archives from the same bytes, so the package is rejected."""
+    errors = []
+    if len(scan_entries) != len(infos):
+        local_names = [e["name"] for e in scan_entries]
+        central_names = [i.filename for i in infos]
+        errors.append(
+            f"package: central directory lists {len(infos)} entries {central_names!r} but sequential "
+            f"local scan found {len(scan_entries)} entries {local_names!r}; sequential and "
+            "central-directory parsers would extract different archives"
+        )
+    for i, (lent, cent) in enumerate(zip(scan_entries, infos)):
+        checks = [
+            ("name", lent["name"], cent.filename),
+            ("method", lent["method"], cent.compress_type),
+            ("flags", lent["flag"], cent.flag_bits),
+            ("crc", lent["crc"], cent.CRC),
+            ("compressed size", lent["comp_size"], cent.compress_size),
+            ("uncompressed size", lent["file_size"], cent.file_size),
+            ("local header offset", lent["offset"], cent.header_offset),
+        ]
+        for label, local_val, central_val in checks:
+            if local_val != central_val:
+                errors.append(
+                    f"package: local/central mismatch at entry {i} ({cent.filename!r}): "
+                    f"{label} local={local_val!r} central={central_val!r}"
+                )
+    if scan_end != central_start:
+        errors.append(
+            f"package: sequential entries end at offset {scan_end} but the central directory "
+            f"starts at {central_start} (gap, overlap, or hidden entries)"
+        )
+    return errors
+
+
+def _open_scan_handle(source):
+    """Return (seekable_binary_handle, close_when_done) for the raw scan."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return io.BytesIO(bytes(source)), True
+    if isinstance(source, (str, os.PathLike)):
+        return open(source, "rb"), True
+    return source, False
+
+
 def _manifest_paths(manifest):
     """Yield (field_name, path) for paths referenced by the manifest.
     Defensive against malformed types: non-dict/non-list structures are
@@ -726,8 +953,29 @@ def inspect_cpm(source, *, expected=None, **zip_limits):
     except Exception as exc:  # malformed archives raise BadZipFile/struct/EOF flavors
         return None, [f"package: not a readable .cpm/ZIP archive: {exc}"]
 
+    # Sequential local-header scan (independent of the central directory),
+    # reconciled entry-by-entry below: the archive is only acceptable if
+    # both parser views describe exactly the same entries at the same
+    # offsets with the same metadata.
+    scan_errors = []
+    try:
+        scan_fh, scan_own = _open_scan_handle(source)
+        try:
+            scan_entries, scan_errs, scan_end, _total = _scan_local_entries(
+                scan_fh, max_decompressed=zip_limits.get("max_uncompressed", MAX_UNCOMPRESSED_BYTES)
+            )
+            scan_errors = scan_errs + _compare_local_central(
+                scan_entries, zf.infolist(), zf.start_dir, scan_end
+            )
+        finally:
+            if scan_own:
+                scan_fh.close()
+    except Exception as exc:
+        scan_errors = [f"package: sequential local-header scan failed: {exc}"]
+
     with zf:
         names, errors = inspect_zip(zf, **zip_limits)
+        errors = scan_errors + errors
 
         flat, nested = "extension.json", "extension/extension.json"
         if flat in names and nested in names:
