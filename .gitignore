@@ -1,0 +1,10 @@
+# Generated - built by scripts/build_registry.py, never committed
+dist/
+dist-preview/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local tooling
+.DS_Store

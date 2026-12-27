@@ -1,0 +1,28 @@
+{
+  "registrySchemaVersion": 1,
+  "id": "your-github-username.hello-extension",
+  "name": "Hello Extension",
+  "publisher": "your-github-username",
+  "description": "One or two sentences describing what your extension does.",
+  "category": "extension",
+  "tags": ["example"],
+  "license": "MIT",
+  "repository": "https://github.com/your-github-username/your-extension-repo",
+  "homepage": null,
+  "yanked": false,
+  "versions": [
+    {
+      "version": "0.1.0",
+      "publishedAt": "2026-01-01T00:00:00Z",
+      "downloadUrl": "https://github.com/your-github-username/your-extension-repo/releases/download/v0.1.0/your-github-username.hello-extension-0.1.0.cpm",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sizeBytes": 12345,
+      "manifestSchemaVersion": 1,
+      "capabilities": ["commands"],
+      "minCrestVersion": "0.2.0",
+      "maxCrestVersion": null,
+      "changelogUrl": "https://github.com/your-github-username/your-extension-repo/releases/tag/v0.1.0",
+      "yanked": false
+    }
+  ]
+}
