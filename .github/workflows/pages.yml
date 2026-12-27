@@ -53,22 +53,16 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "head_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Check out publisher (previous commit, for immutability base)
+      # Previous commit as DATA only, for the immutability baseline. It is
+      # never executed and never assumed to contain scripts/ or registry/
+      # (the initial placeholder commit has neither).
+      - name: Check out previous commit (data only)
         if: steps.config.outputs.base_sha != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ steps.config.outputs.base_sha }}
-          path: trusted
-          fetch-depth: 1
-
-      - name: Check out publisher (head, no base available)
-        if: steps.config.outputs.base_sha == ''
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-          ref: ${{ steps.config.outputs.head_sha }}
-          path: trusted
+          path: base
           fetch-depth: 1
 
       - name: Check out content to publish
@@ -78,6 +72,18 @@ jobs:
           ref: ${{ steps.config.outputs.head_sha }}
           path: work
           fetch-depth: 1
+
+      # Skip --base-registry-dir ONLY when the verified previous checkout
+      # genuinely has no registry/ (script hard-fails on HEAD mismatch or
+      # a non-directory registry/ entry).
+      - name: Resolve base registry directory
+        id: base-registry
+        if: steps.config.outputs.base_sha != ''
+        env:
+          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          bash work/scripts/resolve-base-registry.sh base "$BASE_SHA"
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -89,15 +95,16 @@ jobs:
           python -m pip install --disable-pip-version-check "jsonschema==4.26.0" "rfc3339-validator==0.1.4"
 
       # Code that already landed on main (through PR validation) publishes
-      # itself; the "trusted" checkout above supplies only the previous
-      # commit's registry/ for immutability comparison.
+      # itself; the "base" checkout above supplies only the previous
+      # commit's registry/ (when present) for immutability comparison.
       - name: Run validator unit tests
         run: |
           python work/scripts/test_validate.py
 
       - name: Validate registry (offline)
         env:
-          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+          HAS_BASE_REGISTRY: ${{ steps.base-registry.outputs.has_base_registry }}
+          BASE_REGISTRY_DIR: ${{ steps.base-registry.outputs.base_registry_dir }}
         run: |
           set -euo pipefail
           args=(
@@ -114,8 +121,8 @@ jobs:
           # stranded unpublished. Direct pushes to main remain governed by
           # branch protection (see CONTRIBUTING.md).
           args+=(--allow-metadata-change)
-          if [ -n "$BASE_SHA" ]; then
-            args+=(--base-registry-dir trusted/registry)
+          if [ "$HAS_BASE_REGISTRY" = "true" ]; then
+            args+=(--base-registry-dir "$BASE_REGISTRY_DIR")
           fi
           python "${args[@]}"
 

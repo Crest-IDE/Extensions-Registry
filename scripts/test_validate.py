@@ -14,8 +14,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -558,6 +560,118 @@ class SchemaAlignmentTests(unittest.TestCase):
         )
         self.assertEqual(v.schema_errors(self.validator, entry, "acme.hello.json"), [])
         self.assertEqual(v.validate_entry_semantics(entry, "acme.hello.json"), [])
+
+
+class ResolveBaseRegistryTests(unittest.TestCase):
+    """Regression tests for the initial-push Actions failures.
+
+    scripts/resolve-base-registry.sh decides whether the previous commit
+    genuinely has no registry/ (placeholder initial commit) vs. has one.
+    """
+
+    SCRIPT = REPO_ROOT / "scripts" / "resolve-base-registry.sh"
+
+    def _make_repo(self, dirpath, files):
+        dirpath.mkdir(parents=True)
+        def git(*args):
+            subprocess.run(["git", "-C", str(dirpath), *args], check=True,
+                           capture_output=True, text=True)
+        git("init", "-q", "-b", "main")
+        for name, content in files.items():
+            target = dirpath / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        git("add", "-A")
+        subprocess.run(
+            ["git", "-C", str(dirpath), "-c", "user.name=t", "-c", "user.email=t@t",
+             "commit", "-qm", "fixture"],
+            check=True, capture_output=True, text=True,
+        )
+        return subprocess.run(
+            ["git", "-C", str(dirpath), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def _run_script(self, checkout_dir, sha):
+        env = {k: val for k, val in os.environ.items() if k != "GITHUB_OUTPUT"}
+        return subprocess.run(
+            ["bash", str(self.SCRIPT), str(checkout_dir), sha],
+            capture_output=True, text=True, env=env,
+        )
+
+    def test_placeholder_commit_has_no_registry(self):
+        # Simulates the initial push: previous commit is placeholder-only.
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "base"
+            sha = self._make_repo(repo, {"README.md": "# placeholder\n"})
+            result = self._run_script(repo, sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("has_base_registry=false", result.stdout)
+            self.assertIn("base_registry_dir=\n", result.stdout + "\n")
+
+    def test_existing_registry_is_detected(self):
+        # Simulates a subsequent push: previous commit has registry/.
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "base"
+            sha = self._make_repo(repo, {"registry/.gitkeep": "", "README.md": "x\n"})
+            result = self._run_script(repo, sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("has_base_registry=true", result.stdout)
+            line = [l for l in result.stdout.splitlines()
+                    if l.startswith("base_registry_dir=")][0]
+            self.assertTrue((Path(line.split("=", 1)[1]) / ".gitkeep").is_file())
+
+    def test_head_mismatch_is_a_hard_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "base"
+            sha = self._make_repo(repo, {"registry/.gitkeep": ""})
+            result = self._run_script(repo, "0" * 40)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("HEAD mismatch", result.stderr)
+
+    def test_registry_as_file_is_a_hard_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "base"
+            sha = self._make_repo(repo, {"registry": "not a directory\n"})
+            result = self._run_script(repo, sha)
+            self.assertNotEqual(result.returncode, 0)
+
+
+class WorkflowRegressionTests(unittest.TestCase):
+    """Pin the checkout/trusted-code wiring of both workflows (text-level,
+    dependency-free: these run inside the workflows themselves)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.validate = (REPO_ROOT / ".github/workflows/validate.yml").read_text()
+        cls.pages = (REPO_ROOT / ".github/workflows/pages.yml").read_text()
+
+    def test_validate_trusted_sha_selection(self):
+        # PRs execute base-branch code; push/dispatch execute head code.
+        self.assertIn('trusted_sha="$PR_BASE_SHA"', self.validate)
+        self.assertIn('trusted_sha="$COMMIT_SHA"', self.validate)
+        # Previous commit on push is data only (separate checkout).
+        self.assertIn("path: base", self.validate)
+        # PR-head code is never executed by validate.yml.
+        self.assertNotIn("work/scripts", self.validate)
+        self.assertIn("trusted/scripts/test_validate.py", self.validate)
+        self.assertIn("resolve-base-registry.sh", self.validate)
+
+    def test_pages_push_only_and_main_only(self):
+        self.assertIsNone(re.search(r"^\s+workflow_dispatch\s*:", self.pages, re.M))
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                      self.pages)
+        self.assertIn("resolve-base-registry.sh", self.pages)
+
+    def test_all_checkouts_disable_persisted_credentials(self):
+        for text in (self.validate, self.pages):
+            self.assertEqual(text.count("actions/checkout@"),
+                             text.count("persist-credentials: false"))
+
+    def test_base_registry_gated_by_resolved_presence(self):
+        for text in (self.validate, self.pages):
+            self.assertIn('if [ "$HAS_BASE_REGISTRY" = "true" ]', text)
+            self.assertIn('--base-registry-dir "$BASE_REGISTRY_DIR"', text)
 
 
 if __name__ == "__main__":

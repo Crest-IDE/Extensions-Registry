@@ -70,6 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           base_sha=""
+          trusted_sha=""
           allow_crest="false"
           allow_metadata="false"
           check_mode="changed"
@@ -77,6 +78,8 @@ jobs:
             pull_request_target)
               base_sha="$PR_BASE_SHA"
               head_sha="$PR_HEAD_SHA"
+              # Trusted code is ALWAYS the base branch here; PR-head code is data only.
+              trusted_sha="$PR_BASE_SHA"
               if [ "$PR_HEAD_REPO" = "$REPO_FULL_NAME" ]; then
                 allow_crest="true"
               fi
@@ -88,6 +91,10 @@ jobs:
               ;;
             push)
               head_sha="$COMMIT_SHA"
+              # On push, HEAD is already-merged (or initial-import) code: it is
+              # the trusted validator. The previous commit is checked out
+              # separately, as DATA only, for immutability comparison.
+              trusted_sha="$COMMIT_SHA"
               allow_crest="true"
               if [ -n "$PUSH_BEFORE_SHA" ]; then
                 case "$PUSH_BEFORE_SHA" in
@@ -97,6 +104,7 @@ jobs:
               ;;
             workflow_dispatch)
               head_sha="$COMMIT_SHA"
+              trusted_sha="$COMMIT_SHA"
               allow_crest="true"
               if [ "$INPUT_CHECK_ALL" = "true" ]; then
                 check_mode="all"
@@ -107,28 +115,34 @@ jobs:
               ;;
           esac
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "trusted_sha=$trusted_sha" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "allow_crest=$allow_crest" >> "$GITHUB_OUTPUT"
           echo "allow_metadata=$allow_metadata" >> "$GITHUB_OUTPUT"
           echo "check_mode=$check_mode" >> "$GITHUB_OUTPUT"
 
-      # Trusted code: base branch for PRs/pushes, the commit itself for dispatch.
-      - name: Check out trusted validator (base)
-        if: steps.config.outputs.base_sha != ''
+      # Trusted code to EXECUTE: base branch for pull_request_target,
+      # the head commit itself for push/dispatch (already-merged code).
+      # The previous commit is never used as trusted code on push (it may
+      # predate scripts//schemas/ entirely, e.g. the placeholder commit).
+      - name: Check out trusted validator code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ steps.config.outputs.trusted_sha }}
+          path: trusted
+          fetch-depth: 1
+
+      # Previous-commit registry as DATA only (push events). For PRs the
+      # base registry comes from the trusted checkout above, which is the
+      # same commit.
+      - name: Check out previous registry (data only, push)
+        if: github.event_name == 'push' && steps.config.outputs.base_sha != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ steps.config.outputs.base_sha }}
-          path: trusted
-          fetch-depth: 1
-
-      - name: Check out trusted validator (head, no base available)
-        if: steps.config.outputs.base_sha == ''
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-          ref: ${{ steps.config.outputs.head_sha }}
-          path: trusted
+          path: base
           fetch-depth: 1
 
       # PR head is checked out as DATA only. Nothing from here is executed.
@@ -139,6 +153,23 @@ jobs:
           ref: ${{ steps.config.outputs.head_sha }}
           path: work
           fetch-depth: 0
+
+      # Determine whether the base/previous commit actually has registry/.
+      # The script hard-fails on HEAD mismatch or a non-directory registry/,
+      # so skipping the comparison here only happens for genuinely absent
+      # registries (e.g. placeholder initial commit), never on checkout errors.
+      - name: Resolve base registry directory
+        id: base-registry
+        if: steps.config.outputs.base_sha != ''
+        env:
+          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            bash trusted/scripts/resolve-base-registry.sh trusted "$BASE_SHA"
+          else
+            bash trusted/scripts/resolve-base-registry.sh base "$BASE_SHA"
+          fi
 
       - name: Restrict PR changes to registry data and docs
         if: github.event_name == 'pull_request_target'
@@ -193,7 +224,8 @@ jobs:
 
       - name: Validate registry and changed packages
         env:
-          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+          HAS_BASE_REGISTRY: ${{ steps.base-registry.outputs.has_base_registry }}
+          BASE_REGISTRY_DIR: ${{ steps.base-registry.outputs.base_registry_dir }}
           ALLOW_CREST: ${{ steps.config.outputs.allow_crest }}
           ALLOW_METADATA: ${{ steps.config.outputs.allow_metadata }}
           CHECK_MODE: ${{ steps.config.outputs.check_mode }}
@@ -206,8 +238,8 @@ jobs:
             --check-packages "$CHECK_MODE"
             --timeout 30
           )
-          if [ -n "$BASE_SHA" ]; then
-            args+=(--base-registry-dir trusted/registry)
+          if [ "$HAS_BASE_REGISTRY" = "true" ]; then
+            args+=(--base-registry-dir "$BASE_REGISTRY_DIR")
           fi
           if [ "$ALLOW_CREST" = "true" ]; then
             args+=(--allow-crest-namespace)
