@@ -1264,7 +1264,60 @@ def main(argv=None):
                              "maintainer process only (trusted-infra label / dispatch, see CONTRIBUTING.md)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS,
                         help="Per-read network timeout in seconds (default 30)")
+    parser.add_argument("--format", choices=("text", "json"), default="text",
+                        help="Output format: 'text' (default, human-readable) or 'json' (machine-readable, stdout only)")
     args = parser.parse_args(argv)
+
+    json_mode = args.format == "json"
+
+    if json_mode:
+        try:
+            errors = run_validation(
+                registry_dir=args.registry_dir,
+                base_registry_dir=args.base_registry_dir,
+                schema_path=args.schema,
+                check_packages=args.check_packages,
+                allow_crest_namespace=args.allow_crest_namespace,
+                allow_extension_removal=args.allow_extension_removal,
+                allow_metadata_change=args.allow_metadata_change,
+                timeout=args.timeout,
+            )
+        except Exception as exc:  # infra failure: never emit invalid JSON / traceback
+            payload = {
+                "schema_version": 1,
+                "valid": False,
+                "extension_id": None,
+                "version": None,
+                "errors": [f"infrastructure error: {exc}"],
+                "warnings": [],
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+            return 1
+
+        # Best-effort metadata extraction (never raises; metadata is optional).
+        extension_id = None
+        version = None
+        try:
+            entries, _, _ = load_registry_dir(Path(args.registry_dir))
+            if entries:
+                first_id = sorted(entries)[0]
+                extension_id = first_id
+                versions = entries[first_id].get("versions") or []
+                if versions and isinstance(versions[0], dict):
+                    version = versions[0].get("version")
+        except Exception:
+            pass
+
+        payload = {
+            "schema_version": 1,
+            "valid": len(errors) == 0,
+            "extension_id": extension_id,
+            "version": version,
+            "errors": list(errors),
+            "warnings": [],
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return 1 if errors else 0
 
     errors = run_validation(
         registry_dir=args.registry_dir,
