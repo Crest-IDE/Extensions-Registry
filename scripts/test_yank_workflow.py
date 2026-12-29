@@ -80,6 +80,13 @@ class YankPrWorkflowTests(unittest.TestCase):
             if "uses:" in line:
                 self.assertRegex(line, r"@[0-9a-f]{40}")
 
+    def test_issue_author_shape_handled(self):
+        # The --jq projection returns user as a plain login string
+        # (`.user.login`); treating it as an object raised AttributeError
+        # in the hosted E2E. Accept both shapes.
+        self.assertIn('user:.user.login', self.wf)
+        self.assertIn('isinstance(_user, dict)', self.wf)
+
 
 class ManualRemovalWiringTests(unittest.TestCase):
     """Removal stays a deliberate manual path: label-gated in validate.yml,

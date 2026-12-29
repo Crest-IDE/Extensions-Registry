@@ -90,7 +90,8 @@ jobs:
           issue = json.load(open("/tmp/issue.json"))
           title = issue.get("title") or ""
           body = issue.get("body") or ""
-          author = (issue.get("user") or {}).get("login")
+          _user = issue.get("user")
+          author = _user.get("login") if isinstance(_user, dict) else _user
           if not title.startswith("[yank]"):
               print("Invalid title prefix", file=sys.stderr); sys.exit(1)
           open("/tmp/issue_body.txt","w").write(body)
