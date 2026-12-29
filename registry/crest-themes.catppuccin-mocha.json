@@ -1,0 +1,28 @@
+{
+  "registrySchemaVersion": 1,
+  "id": "crest-themes.catppuccin-mocha",
+  "name": "Catppuccin Mocha",
+  "publisher": "crest-themes",
+  "description": "Catppuccin Mocha dark theme for Crest IDE (VS Code compatible colors + tokenColors)",
+  "category": "extension",
+  "tags": [],
+  "license": "MIT",
+  "repository": "https://github.com/ItsDarkSoul/Extension",
+  "homepage": null,
+  "yanked": false,
+  "versions": [
+    {
+      "version": "1.0.0",
+      "publishedAt": "2026-12-29T08:49:24Z",
+      "downloadUrl": "https://github.com/ItsDarkSoul/Extension/releases/download/v1.0.0/crest-themes.catppuccin-mocha-1.0.0.cpm",
+      "sha256": "e7dc3902bbf8cbeb39ce31e6f92e5e43bc2954396ed4c8d4dbffd41db211b8ce",
+      "sizeBytes": 1673,
+      "manifestSchemaVersion": 1,
+      "capabilities": [],
+      "minCrestVersion": "0.2.0",
+      "maxCrestVersion": null,
+      "changelogUrl": "https://github.com/ItsDarkSoul/Extension/releases/tag/v1.0.0",
+      "yanked": false
+    }
+  ]
+}
