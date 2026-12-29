@@ -27,7 +27,7 @@
       "minCrestVersion": "0.2.0",
       "maxCrestVersion": null,
       "changelogUrl": "https://github.com/Crest-IDE/issueops-demo-cpm/releases/tag/v0.1.1",
-      "yanked": false
+      "yanked": true
     },
     {
       "version": "0.1.0",
