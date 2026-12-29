@@ -12,7 +12,7 @@
   "license": "MIT",
   "repository": "https://github.com/Crest-IDE/issueops-demo-cpm",
   "homepage": null,
-  "yanked": false,
+  "yanked": true,
   "versions": [
     {
       "version": "0.1.1",
