@@ -164,7 +164,7 @@ jobs:
           fi
           git commit -m "publish: ${EXT_ID}@${VERSION}"
           git push --force-with-lease origin "$BRANCH"
-          printf 'Automated registry manifest for %s@%s.\n\nSource issue: #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
+          printf 'Automated registry manifest for %s@%s.\n\nFixes #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
           if ! gh pr create --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"; then
             # Retry after a partially successful run: reuse the open PR
             # instead of failing this whole publishing cycle.

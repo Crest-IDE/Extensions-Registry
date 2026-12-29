@@ -69,6 +69,15 @@ class PublishPrWorkflowTests(unittest.TestCase):
         # dispatch it explicitly on the new branch.
         self.assertIn("gh workflow run validate.yml --ref", self.wf)
 
+    def test_pr_body_uses_closing_keyword(self):
+        # GitHub auto-closes the source issue only when the merged PR body
+        # carries a closing keyword ("Fixes #N"); a plain "Source issue: #N"
+        # reference left issue #4 open after PR #5 merged. The keyword is
+        # safe: this body is only generated after validation+apply succeed,
+        # and GitHub ignores it when a PR is closed without merging.
+        self.assertRegex(self.wf, r"Fixes #%s")
+        self.assertNotIn("Source issue: #%s", self.wf)
+
     def test_authorize_checks_role_name(self):
         # The endpoint's legacy `permission` maps Maintain->write, so the
         # precise `role_name` must be consulted as well.
