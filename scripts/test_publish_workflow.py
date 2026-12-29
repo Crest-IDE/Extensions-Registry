@@ -65,6 +65,24 @@ class WorkflowStaticTests(unittest.TestCase):
         self.assertIn("cur_hash != initial_hash", self.wf)
         self.assertIn("hashlib.sha256", self.wf)
 
+    def test_validator_dependencies_installed(self):
+        # publish_issue.py needs jsonschema (via validate.load_schema);
+        # without an install step every hosted validation reports an
+        # infrastructure error and valid submissions are rejected.
+        self.assertIn('"jsonschema==4.26.0"', self.wf)
+        self.assertIn('"rfc3339-validator==0.1.4"', self.wf)
+
+    def test_invalid_result_still_comments(self):
+        # publish_issue.py exits 1 for an invalid (but well-formed) result;
+        # that must not fail the step before the bot comment is posted.
+        self.assertIn("if ! python scripts/publish_issue.py", self.wf)
+        self.assertIn("python -m json.tool /tmp/result.json", self.wf)
+
+    def test_comment_lookup_paginated_and_null_safe(self):
+        self.assertIn("per_page=100", self.wf)
+        # In the workflow file this appears escaped inside the Python string.
+        self.assertIn(r'(.body // \"\")', self.wf)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

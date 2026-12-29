@@ -27,6 +27,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      # publish_issue.py imports validate.py, whose schema loading requires
+      # jsonschema. Without this the hosted run reports every submission
+      # (valid included) as "infrastructure error: No module named
+      # 'jsonschema'". Version pins match validate.yml.
+      - name: Install validator dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "jsonschema==4.26.0" "rfc3339-validator==0.1.4"
+
       - name: Run publish_issue validation
         id: run
         env:
@@ -38,7 +46,13 @@ jobs:
           set -euo pipefail
           printf '%s' "$ISSUE_BODY" > /tmp/issue_body.txt
           python -c "import hashlib,sys; sys.stdout.write(hashlib.sha256(open('/tmp/issue_body.txt','rb').read()).hexdigest())" > /tmp/body_hash.txt
-          python scripts/publish_issue.py --title "$ISSUE_TITLE" --body-file /tmp/issue_body.txt > /tmp/result.json
+          # Exit 1 is the expected "invalid submission" result (result.json
+          # is still written). Don't let it fail this step: the comment step
+          # below must run to report the errors. No/invalid JSON output
+          # means a real crash, which still fails here via json.tool.
+          if ! python scripts/publish_issue.py --title "$ISSUE_TITLE" --body-file /tmp/issue_body.txt > /tmp/result.json; then
+            python -m json.tool /tmp/result.json > /dev/null
+          fi
           cat /tmp/result.json
 
       - name: Post or update bot comment
@@ -101,8 +115,8 @@ jobs:
           full = marker + "\n" + body
           # find existing bot comment
           out = subprocess.check_output(
-              ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}/comments",
-               "--jq", "[.[] | select(.body | startswith(\"<!-- crest-publish-validate -->\")) | .id] | .[0]"],
+              ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}/comments?per_page=100",
+               "--jq", "[.[] | select((.body // \"\") | startswith(\"<!-- crest-publish-validate -->\")) | .id] | .[0]"],
               text=True).strip()
           if out and out != "null":
               subprocess.run(["gh", "api", "-X", "PATCH",

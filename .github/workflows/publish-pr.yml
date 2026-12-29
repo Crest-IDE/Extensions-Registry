@@ -29,15 +29,29 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.permission' 2>/dev/null || echo "none")
-          echo "actor=$ACTOR permission=$perm"
-          if [ "$perm" = "admin" ] || [ "$perm" = "maintain" ]; then
-            echo "allowed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "allowed=false" >> "$GITHUB_OUTPUT"
-            echo "Dispatcher not authorized: $perm" >&2
-            exit 1
-          fi
+          # The collaborator-permission endpoint returns the LEGACY
+          # `permission` field (admin/write/read/none) where the Maintain
+          # role is mapped to "write" (and Triage to "read"); the precise
+          # role is in `role_name`. Checking `permission == "maintain"`
+          # therefore rejects every real maintainer, so accept
+          # admin/maintain/write from EITHER field. A 404 (actor is not a
+          # collaborator on this repo) is treated as denied, not a crash.
+          resp=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '"\(.permission // "none")|\(.role_name // "")"' 2>/dev/null || echo "none|")
+          IFS='|' read -r perm role <<< "$resp"
+          perm="${perm,,}"
+          role="${role:-}"
+          role="${role,,}"
+          echo "actor=$ACTOR permission=$perm role_name=$role"
+          case "$perm:$role" in
+            admin:*|maintain:*|write:*|*:admin|*:maintain|*:write)
+              echo "allowed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              echo "Dispatcher not authorized: permission=$perm role_name=$role" >&2
+              exit 1
+              ;;
+          esac
 
   publish:
     needs: authorize
@@ -47,6 +61,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
+      actions: write
     steps:
       - name: Checkout trusted code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -57,6 +72,14 @@ jobs:
         uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38  # v5.4.0
         with:
           python-version: "3.12"
+
+      # publish_issue.py / apply_submission.py load the JSON schema via
+      # validate.py, which requires jsonschema. Without this step every
+      # hosted re-validation fails with "No module named 'jsonschema'".
+      # Version pins match validate.yml.
+      - name: Install validator dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "jsonschema==4.26.0" "rfc3339-validator==0.1.4"
 
       - name: Fetch and validate submission
         id: validate
@@ -128,12 +151,29 @@ jobs:
           BRANCH="publish/${EXT_ID}-${VERSION}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
+          # Checkout above used persist-credentials: false, which leaves git
+          # with no credentials at all, so a plain `git push` fails with an
+          # authentication error. Configure the token for this push only
+          # (the extraheader pattern actions/checkout itself uses) instead
+          # of persisting it for every earlier step.
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git checkout -B "$BRANCH"
           git add "registry/${EXT_ID}.json"
           if git diff --cached --quiet; then
             echo "No changes to commit"; exit 0
           fi
           git commit -m "publish: ${EXT_ID}@${VERSION}"
-          git push origin "$BRANCH"
+          git push --force-with-lease origin "$BRANCH"
           printf 'Automated registry manifest for %s@%s.\n\nSource issue: #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
-          gh pr create --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"
+          if ! gh pr create --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"; then
+            # Retry after a partially successful run: reuse the open PR
+            # instead of failing this whole publishing cycle.
+            echo "PR already exists for $BRANCH (retry); reusing it:"
+            gh pr view "$BRANCH" --json url --jq '.url'
+          fi
+          # A pull request created with GITHUB_TOKEN does not reliably
+          # trigger the pull_request_target Validate workflow (events from
+          # GITHUB_TOKEN only always create runs for workflow_dispatch /
+          # repository_dispatch). Dispatch Validate on the new branch so
+          # the registry PR actually gets validated.
+          gh workflow run validate.yml --ref "$BRANCH"
