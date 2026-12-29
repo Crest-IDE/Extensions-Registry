@@ -1,0 +1,51 @@
+name: Crest Extension Yank Request
+description: Request yanking (hiding) an extension or one version from the public registry index. This is NOT file removal and NOT approval — a maintainer must verify and dispatch.
+title: "[yank] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Crest Extension Yank Request
+
+        Yanking sets `yanked: true` so the entry disappears from the public
+        index on merge. The registry file and its history stay in place;
+        full removal is a separate manual maintainer process (see
+        SECURITY.md). Leave the version blank to yank the whole extension.
+
+        Generate the payload JSON exactly like this and paste the
+        sentinel-wrapped block into the payload field:
+
+        <!-- crest-yank:v1 -->
+        {"id": "<extension-id>", "version": "<semver or null>", "reason": "<why>"}
+        <!-- /crest-yank:v1 -->
+
+  - type: input
+    id: extension_id
+    attributes:
+      label: Extension ID
+      description: e.g. acme.demo-theme
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version to yank (optional)
+      description: Leave blank to yank the whole extension (use null in the JSON payload).
+    validations:
+      required: false
+  - type: textarea
+    id: payload
+    attributes:
+      label: JSON payload
+      description: Paste the sentinel-wrapped JSON payload here.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description (optional)
+      description: Optional free text (e.g. why this should be yanked).
+    validations:
+      required: false

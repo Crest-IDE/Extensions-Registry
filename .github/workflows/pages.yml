@@ -121,6 +121,10 @@ jobs:
           # stranded unpublished. Direct pushes to main remain governed by
           # branch protection (see CONTRIBUTING.md).
           args+=(--allow-metadata-change)
+          # Likewise, an extension removal that reached main passed the
+          # PR-time extension-removal label gate (SECURITY.md takedown);
+          # don't strand it unpublished here.
+          args+=(--allow-extension-removal)
           if [ "$HAS_BASE_REGISTRY" = "true" ]; then
             args+=(--base-registry-dir "$BASE_REGISTRY_DIR")
           fi
