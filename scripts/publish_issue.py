@@ -37,30 +37,32 @@ def _raise_on_duplicate(pairs):
     return dict(pairs)
 
 
-def extract_payload(body: str) -> Tuple[Optional[str], List[str]]:
+def extract_payload(body: str, open_sentinel: str = OPEN_SENTINEL,
+                    close_sentinel: str = CLOSE_SENTINEL) -> Tuple[Optional[str], List[str]]:
     """Extract the raw payload between the two sentinels.
 
     Returns (payload_or_None, errors). Enforces exactly one open and one close
-    sentinel in the correct order.
+    sentinel in the correct order. Sentinel values are parameters so other
+    IssueOps request types (e.g. yank) can reuse this extraction.
     """
     errors: List[str] = []
     if not isinstance(body, str):
         return None, ["body: must be a string"]
     if len(body.encode("utf-8")) > MAX_BODY_BYTES:
         return None, [f"body: exceeds {MAX_BODY_BYTES}-byte (64 KiB) limit"]
-    open_count = body.count(OPEN_SENTINEL)
-    close_count = body.count(CLOSE_SENTINEL)
+    open_count = body.count(open_sentinel)
+    close_count = body.count(close_sentinel)
     if open_count != 1:
         errors.append(f"sentinel: expected exactly one opening sentinel, found {open_count}")
     if close_count != 1:
         errors.append(f"sentinel: expected exactly one closing sentinel, found {close_count}")
     if errors:
         return None, errors
-    open_idx = body.index(OPEN_SENTINEL)
-    close_idx = body.index(CLOSE_SENTINEL)
+    open_idx = body.index(open_sentinel)
+    close_idx = body.index(close_sentinel)
     if open_idx > close_idx:
         return None, ["sentinel: opening sentinel must precede closing sentinel"]
-    payload = body[open_idx + len(OPEN_SENTINEL):close_idx]
+    payload = body[open_idx + len(open_sentinel):close_idx]
     return payload, []
 
 

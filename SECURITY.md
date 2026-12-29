@@ -27,10 +27,14 @@ capabilities before installing; when in doubt, don't install.
 2. **Investigate.** Check the source repository and release history for the
    affected versions.
 3. **Remove only when necessary** (for example confirmed malware, or a legal
-   obligation). Removal requires a maintainer-run validation with
-   `--allow-extension-removal` (`workflow_dispatch` input
-   `allow_extension_removal`) after the yank is published, so the deletion is a
-   deliberate, reviewed act — never a silent edit.
+   obligation). Removal is a manual maintainer PR deleting the registry file,
+   validated with `--allow-extension-removal` — enabled either by the
+   maintainer-applied `extension-removal` label on the PR or by the
+   `workflow_dispatch` input `allow_extension_removal` — after the yank is
+   published, so the deletion is a deliberate, reviewed act, never a silent
+   edit. There is intentionally no IssueOps delete: IssueOps can only yank
+   (see CONTRIBUTING.md, "Yanking and removing an extension").
 
-Extension authors who need an urgent yank should open a PR flipping `yanked`
-and contact maintainers via the channels above.
+Extension authors who need an urgent yank should open a `[yank]` issue
+(IssueOps template) or a PR flipping `yanked`, and contact maintainers via
+the channels above.

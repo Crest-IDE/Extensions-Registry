@@ -117,7 +117,27 @@ python3 scripts/build_registry.py            # writes dist/ (git-ignored)
 `--check-packages none` validates everything except downloading packages.
 The default (`changed`) also downloads and inspects *new* versions only.
 
-## Takedown and corrections
+## Yanking and removing an extension
 
-Security or legal issues follow [SECURITY.md](SECURITY.md). Maintainers yank first
-(hide now, audit next) and only remove files in the rare cases described there.
+Yanking and removal are deliberately different operations:
+
+- **Yank (hide, reversible in git history):** sets `yanked: true` on one version or
+  the whole extension. The entry disappears from the public index on merge; the
+  registry file stays. Two paths:
+  - **IssueOps:** open a `[yank]` issue from the "Crest Extension Yank Request"
+    template (sentinel payload with `id`, optional `version`, optional `reason`;
+    `version: null` yanks the whole extension). The bot validates it and comments
+    VALID + canonical hash. A maintainer verifies ownership/reason, then dispatches
+    the **Yank Submission PR** workflow with the issue number + canonical hash.
+    The generated PR flips only `yanked`, carries `Fixes #<issue>` (auto-close on
+    merge), and still needs maintainer review + merge.
+  - **Manual PR:** flip `yanked` in `registry/<id>.json` (whole extension or one
+    version) and open a PR. CI allows yank flips on published entries; maintainer
+    review + merge publishes the yank.
+- **Remove (delete the registry file):** irreversible and rare (e.g. confirmed
+  malware or legal obligation, per [SECURITY.md](SECURITY.md)). Removal is
+  **manual-PR only** — there is intentionally no IssueOps delete. Order matters:
+  yank first and let it publish, investigate, then open a maintainer PR deleting
+  `registry/<id>.json` and apply the **`extension-removal`** label (maintainer-only)
+  so validation runs with `--allow-extension-removal`. Without that label CI
+  rejects the deletion; the label is the deliberate act, never a silent edit.

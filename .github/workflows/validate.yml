@@ -73,6 +73,7 @@ jobs:
           trusted_sha=""
           allow_crest="false"
           allow_metadata="false"
+          allow_removal="false"
           check_mode="changed"
           case "$EVENT_NAME" in
             pull_request_target)
@@ -85,8 +86,12 @@ jobs:
               fi
               # Deliberate maintainer process for frozen metadata fields:
               # only a maintainer-applied trusted-infra label enables it.
+              # Extension removal likewise requires the deliberate,
+              # maintainer-applied extension-removal label (see the
+              # takedown process in SECURITY.md) — never a silent delete.
               case ",$PR_LABELS," in
                 *",trusted-infra,"*) allow_metadata="true" ;;
+                *",extension-removal,"*) allow_removal="true" ;;
               esac
               ;;
             push)
@@ -96,6 +101,10 @@ jobs:
               # separately, as DATA only, for immutability comparison.
               trusted_sha="$COMMIT_SHA"
               allow_crest="true"
+              # Already-merged code: a removal reaching push passed the
+              # PR-time extension-removal label gate, so don't re-block it
+              # here (mirrors allow_crest above; see also pages.yml).
+              allow_removal="true"
               if [ -n "$PUSH_BEFORE_SHA" ]; then
                 case "$PUSH_BEFORE_SHA" in
                   *[!0]*) base_sha="$PUSH_BEFORE_SHA" ;;
@@ -112,6 +121,9 @@ jobs:
               if [ "$INPUT_ALLOW_METADATA" = "true" ]; then
                 allow_metadata="true"
               fi
+              if [ "$INPUT_ALLOW_REMOVAL" = "true" ]; then
+                allow_removal="true"
+              fi
               ;;
           esac
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
@@ -119,6 +131,7 @@ jobs:
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "allow_crest=$allow_crest" >> "$GITHUB_OUTPUT"
           echo "allow_metadata=$allow_metadata" >> "$GITHUB_OUTPUT"
+          echo "allow_removal=$allow_removal" >> "$GITHUB_OUTPUT"
           echo "check_mode=$check_mode" >> "$GITHUB_OUTPUT"
 
       # Trusted code to EXECUTE: base branch for pull_request_target,
@@ -228,6 +241,7 @@ jobs:
           BASE_REGISTRY_DIR: ${{ steps.base-registry.outputs.base_registry_dir }}
           ALLOW_CREST: ${{ steps.config.outputs.allow_crest }}
           ALLOW_METADATA: ${{ steps.config.outputs.allow_metadata }}
+          ALLOW_REMOVAL: ${{ steps.config.outputs.allow_removal }}
           CHECK_MODE: ${{ steps.config.outputs.check_mode }}
         run: |
           set -euo pipefail
@@ -247,7 +261,7 @@ jobs:
           if [ "$ALLOW_METADATA" = "true" ]; then
             args+=(--allow-metadata-change)
           fi
-          if [ "${INPUT_ALLOW_REMOVAL:-false}" = "true" ]; then
+          if [ "$ALLOW_REMOVAL" = "true" ]; then
             args+=(--allow-extension-removal)
           fi
           python "${args[@]}"

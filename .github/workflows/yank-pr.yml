@@ -1,0 +1,168 @@
+name: Yank Submission PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "GitHub Issue number of the yank request"
+        required: true
+        type: number
+      expected_canonical_hash:
+        description: "Canonical JSON SHA-256 from the validated yank request"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check dispatcher permission
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The collaborator-permission endpoint returns the LEGACY
+          # `permission` field (admin/write/read/none) where the Maintain
+          # role is mapped to "write" (and Triage to "read"); the precise
+          # role is in `role_name`. Accept admin/maintain/write from
+          # EITHER field. A 404 (not a collaborator) is denied.
+          resp=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '"\(.permission // "none")|\(.role_name // "")"' 2>/dev/null || echo "none|")
+          IFS='|' read -r perm role <<< "$resp"
+          perm="${perm,,}"
+          role="${role:-}"
+          role="${role,,}"
+          echo "actor=$ACTOR permission=$perm role_name=$role"
+          case "$perm:$role" in
+            admin:*|maintain:*|write:*|*:admin|*:maintain|*:write)
+              echo "allowed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              echo "Dispatcher not authorized: permission=$perm role_name=$role" >&2
+              exit 1
+              ;;
+          esac
+
+  publish:
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+      actions: write
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38  # v5.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Install validator dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "jsonschema==4.26.0" "rfc3339-validator==0.1.4"
+
+      - name: Fetch and validate yank request
+        id: validate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          EXPECTED_HASH: ${{ inputs.expected_canonical_hash }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/issues/$ISSUE_NUMBER" --jq '{title:.title, body:.body, updated_at:.updated_at, user:.user.login}' > /tmp/issue.json
+          python - <<'PY'
+          import json, subprocess, sys, os
+          issue = json.load(open("/tmp/issue.json"))
+          title = issue.get("title") or ""
+          body = issue.get("body") or ""
+          author = (issue.get("user") or {}).get("login")
+          if not title.startswith("[yank]"):
+              print("Invalid title prefix", file=sys.stderr); sys.exit(1)
+          open("/tmp/issue_body.txt","w").write(body)
+          r = subprocess.run(["python","scripts/yank_issue.py","--title",title,
+                              "--author",author or "","--body-file","/tmp/issue_body.txt"],
+                             capture_output=True, text=True)
+          print(r.stdout)
+          if r.returncode != 0:
+              print(r.stderr, file=sys.stderr); sys.exit(1)
+          result = json.loads(r.stdout)
+          if not result["valid"]:
+              print("Validation failed", file=sys.stderr); sys.exit(1)
+          if result["canonical_json_sha256"] != os.environ["EXPECTED_HASH"]:
+              print("Canonical hash mismatch", file=sys.stderr); sys.exit(1)
+          sys.path.insert(0, "scripts")
+          import publish_issue as pi
+          import yank_issue as yi
+          payload, errs = pi.extract_payload(body, yi.OPEN_SENTINEL, yi.CLOSE_SENTINEL)
+          if errs:
+              print("\n".join(errs), file=sys.stderr); sys.exit(1)
+          parsed, perrs, raw, canon = pi.parse_payload(payload)
+          if perrs or not isinstance(parsed, dict):
+              print("\n".join(perrs), file=sys.stderr); sys.exit(1)
+          with open("/tmp/request.json","w") as fh:
+              json.dump(parsed, fh)
+          print("EXT_ID=" + str(parsed.get("id")))
+          print("VERSION_LABEL=" + str(parsed.get("version") or "extension"))
+          PY
+          EXT_ID=$(python -c "import json;print(json.load(open('/tmp/request.json'))['id'])")
+          VERSION_LABEL=$(python -c "import json;print(json.load(open('/tmp/request.json')).get('version') or 'extension')")
+          echo "ext_id=$EXT_ID" >> "$GITHUB_OUTPUT"
+          echo "version_label=$VERSION_LABEL" >> "$GITHUB_OUTPUT"
+
+      - name: Apply yank
+        id: apply
+        run: |
+          set -euo pipefail
+          # Maintainer-dispatched takedown path: official-namespace entries
+          # must be yankable, hence --allow-crest-namespace (the authorize
+          # job above already gates who can dispatch this workflow).
+          python scripts/apply_yank.py --request /tmp/request.json --registry-dir registry --allow-crest-namespace > /tmp/apply_result.json
+          cat /tmp/apply_result.json
+          python -c "import json,sys; d=json.load(open('/tmp/apply_result.json')); sys.exit(0 if d['valid'] else 1)"
+
+      - name: Create branch and PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXT_ID: ${{ steps.validate.outputs.ext_id }}
+          VERSION_LABEL: ${{ steps.validate.outputs.version_label }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          EXPECTED_HASH: ${{ inputs.expected_canonical_hash }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          BRANCH="yank/${EXT_ID}-${VERSION_LABEL}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # Checkout used persist-credentials: false; configure the token
+          # for this push only (extraheader pattern) or git push fails.
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git checkout -B "$BRANCH"
+          git add "registry/${EXT_ID}.json"
+          if git diff --cached --quiet; then
+            echo "No changes to commit"; exit 0
+          fi
+          git commit -m "yank: ${EXT_ID}@${VERSION_LABEL}"
+          git push --force-with-lease origin "$BRANCH"
+          printf 'Automated yank for %s (%s).\n\nFixes #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required. Yanking hides the entry from the public index; file removal is a separate manual process.\n' "$EXT_ID" "$VERSION_LABEL" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
+          if ! gh pr create --title "yank: ${EXT_ID}@${VERSION_LABEL}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"; then
+            echo "PR already exists for $BRANCH (retry); reusing it:"
+            gh pr view "$BRANCH" --json url --jq '.url'
+          fi
+          # GITHUB_TOKEN-created PRs do not reliably trigger the
+          # pull_request_target Validate workflow; dispatch it explicitly.
+          gh workflow run validate.yml --ref "$BRANCH"
