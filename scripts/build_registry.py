@@ -2,7 +2,7 @@
 """Build dist/ for GitHub Pages from registry/*.json + site/.
 
 Outputs (see task spec):
-  dist/index.html, dist/404.html, dist/assets/{app.js,style.css}
+  dist/index.html, dist/404.html, dist/assets/{app.js,style.css,nav.js,nav.css}
   dist/registry.json          -- index: latest non-yanked version per extension
   dist/extensions/<id>.json   -- full version history per extension
 
@@ -25,7 +25,7 @@ from validate import is_valid_id, load_registry_dir  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_FILES = ["index.html", "404.html"]
-SITE_ASSETS = ["app.js", "style.css"]
+SITE_ASSETS = ["app.js", "style.css", "nav.js", "nav.css"]
 
 
 def latest_version(entry):

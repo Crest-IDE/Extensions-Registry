@@ -163,9 +163,15 @@ function setStatus(text, isError) {
   status.className = isError ? "status error" : "status";
 }
 
-function render() {
+function clearGrid() {
   var grid = document.getElementById("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
+  grid.setAttribute("aria-busy", "false");
+}
+
+function render() {
+  clearGrid();
+  var grid = document.getElementById("grid");
 
   var list = filteredExtensions();
   if (state.extensions.length === 0) {
@@ -180,10 +186,38 @@ function render() {
   list.forEach(function (entry) { grid.appendChild(renderCard(entry)); });
 }
 
+var chipEls = {};
+
+function categoryCounts() {
+  var yankedSet = {};
+  state.yanked.forEach(function (ref) { yankedSet[ref] = true; });
+  var counts = { all: 0 };
+  CATEGORIES.forEach(function (category) { if (category !== "all") counts[category] = 0; });
+  state.extensions.forEach(function (entry) {
+    var latest = latestOf(entry);
+    if (!latest || entry.yanked) return;
+    if (yankedSet[entry.id + "@" + latest.version]) return;
+    counts.all++;
+    if (Object.prototype.hasOwnProperty.call(counts, entry.category)) counts[entry.category]++;
+  });
+  return counts;
+}
+
+function updateCategoryCounts() {
+  var counts = categoryCounts();
+  CATEGORIES.forEach(function (category) {
+    var chip = chipEls[category];
+    if (!chip) return;
+    var label = category === "all" ? "All" : category;
+    chip.textContent = label + " (" + counts[category] + ")";
+  });
+}
+
 function buildCategoryChips() {
   var wrap = document.getElementById("categories");
   CATEGORIES.forEach(function (category) {
     var chip = el("button", "chip", category === "all" ? "All" : category);
+    chipEls[category] = chip;
     chip.type = "button";
     chip.setAttribute("aria-pressed", state.category === category ? "true" : "false");
     chip.addEventListener("click", function () {
@@ -217,9 +251,11 @@ function init() {
       state.extensions = Array.isArray(data.extensions) ? data.extensions : [];
       state.yanked = Array.isArray(data.yanked) ? data.yanked : [];
       render();
+      updateCategoryCounts();
     })
     .catch(function () {
       state.extensions = [];
+      clearGrid();
       setStatus("Could not load the extension registry. Please try again later.", true);
     });
 }

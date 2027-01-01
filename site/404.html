@@ -3,19 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080b11">
   <title>Page not found — Crest Extensions</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://crest-ide.github.io/Extensions-Registry/assets/nav.css">
   <style>
-    body { margin: 0; background: #0b1114; color: #d9e6ec; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: #080b11; color: #f1f5f9; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     main { max-width: 640px; margin: 15vh auto 0; padding: 0 16px; text-align: center; }
-    a { color: #2aa7bf; }
-    p { color: #8ea3ad; }
+    .code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: clamp(4rem, 14vw, 7rem); font-weight: 700; letter-spacing: -.04em; line-height: 1; color: #4f9aaa; margin: 0 0 16px; }
+    a { color: #6db8c8; }
+    p { color: #94a3b8; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; text-decoration: none; }
+    .btn-primary { background: #f1f5f9; color: #020617; }
+    .btn-primary:hover { background: #fff; }
+    .btn-secondary { background: #0f1420; color: #e2e8f0; border: 1px solid #1b2434; margin-left: 8px; }
+    .btn-secondary:hover { background: #141c2c; border-color: #4f9aaa; }
   </style>
 </head>
 <body>
+  <header class="cn-nav">
+    <div class="cn-nav-inner">
+      <a class="cn-brand" href="https://crest-ide.github.io/"><svg class="cn-logo" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M7.673 1.5 L7.705 1.516 L7.705 6.291 L7.385 6.451 L7.13 6.69 L6.938 7.074 L6.89 7.441 L6.97 7.776 L7.114 8.032 L7.401 8.303 L7.705 8.463 L7.784 14.5 L7.705 14.436 L7.193 12.935 L6.619 11.529 L5.932 10.108 L5.085 8.687 L4.255 7.633 L4.271 7.393 L5.069 6.323 L6.219 4.391 L7.673 1.5 Z M8.264 1.5 L8.359 1.612 L8.807 2.618 L9.988 4.886 L10.819 6.259 L11.745 7.537 L10.851 8.671 L10.292 9.581 L9.829 10.443 L9.238 11.705 L8.854 12.631 L8.216 14.42 L8.184 14.484 L8.136 14.484 L8.216 8.447 L8.487 8.319 L8.727 8.128 L8.95 7.76 L9.014 7.505 L8.982 7.074 L8.87 6.818 L8.631 6.531 L8.232 6.323 L8.232 1.596 L8.264 1.5 Z"/></svg><span>Crest IDE<em>.</em></span></a>
+      <span class="cn-tag"><span class="cn-tag-dot"></span><span>Extensions</span></span>
+      <span class="cn-spacer"></span>
+      <nav class="cn-links" aria-label="Main Navigation">
+        <a class="cn-nav-link" href="https://crest-ide.github.io/">Home</a>
+        <a class="cn-nav-link" href="https://crest-ide.github.io/Extensions-Registry/">Browse Extensions</a>
+        <a class="cn-nav-link" href="https://crest-ide.github.io/download/">Download Crest IDE</a>
+        <a class="cn-nav-link" href="https://cpm-registry-api-staging.saishnotfound.workers.dev/cli">Cext CLI</a>
+      </nav>
+      <button type="button" class="cn-hamburger" aria-label="Menu" aria-expanded="false"><span class="container" aria-hidden="true"><span class="top"></span><span class="middle"></span><span class="bottom"></span></span></button>
+    </div>
+  </header>
+  <div class="cn-screen" id="cn-screen">
+    <div class="cn-screen-container">
+      <nav class="cn-screen-menu" aria-label="Main Navigation">
+        <a class="cn-screen-link" href="https://crest-ide.github.io/">Home</a>
+        <a class="cn-screen-link" href="https://crest-ide.github.io/Extensions-Registry/">Browse Extensions</a>
+        <a class="cn-screen-link" href="https://crest-ide.github.io/download/">Download Crest IDE</a>
+        <a class="cn-screen-link" href="https://cpm-registry-api-staging.saishnotfound.workers.dev/cli">Cext CLI</a>
+      </nav>
+    </div>
+  </div>
   <main>
-    <h1>Page not found</h1>
+    <p class="code">404</p>
     <p>That page doesn&rsquo;t exist in the Crest Extensions registry.</p>
-    <p><a href="/Extensions-Registry/">Back to all extensions</a></p>
+    <p>
+      <a class="btn btn-primary" href="/Extensions-Registry/">Back to all extensions</a><a class="btn btn-secondary" href="https://crest-ide.github.io/">Crest IDE home</a>
+    </p>
   </main>
+  <script src="https://crest-ide.github.io/Extensions-Registry/assets/nav.js"></script>
 </body>
 </html>

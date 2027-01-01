@@ -48,6 +48,7 @@ official endorsement — review the requested capabilities (especially `terminal
 | `scripts/build_registry.py` | Generates `dist/` (site + `registry.json` + `extensions/<id>.json`) |
 | `scripts/test_validate.py` | Unit tests with synthetic fixtures only |
 | `site/` | Static marketplace website (vanilla HTML/CSS/JS, no trackers) |
+| `site/assets/nav.js`, `site/assets/nav.css` | Vendored shared Crest navigation v1.0.0 (canonical source: `Crest-IDE/Crest-IDE.github.io/shared/`; refresh via `scripts/sync-shared-nav.sh`, then rebuild) |
 | `.github/workflows/validate.yml` | PR/push validation with trusted base-branch code |
 | `.github/workflows/pages.yml` | Builds and deploys GitHub Pages on merge to `main` |
 | `examples/sample-extension.json` | Submission template (replace every placeholder) |
