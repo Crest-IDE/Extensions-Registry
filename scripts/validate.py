@@ -427,19 +427,36 @@ def validate_entry_semantics(entry, filename, *, is_new=True, allow_crest_namesp
         if published is None or published.tzinfo is None:
             errors.append(f"{loc}.publishedAt: must be an ISO-8601 date-time with timezone, got {ver.get('publishedAt')!r}")
 
-        parsed_url = parse_download_url(ver.get("downloadUrl", ""))
-        if parsed_url is None:
-            errors.append(
-                f"{loc}.downloadUrl: must be https://github.com/<owner>/<repo>/releases/download/v<version>/<file>.cpm, got {ver.get('downloadUrl')!r}"
-            )
+        storage_provider = ver.get("storageProvider")
+        if storage_provider is not None and storage_provider not in ("tigris", "s3", "r2"):
+            errors.append(f"{loc}.storageProvider: unknown storage provider {storage_provider!r} (supported: r2, s3, tigris)")
+        elif storage_provider in ("tigris", "s3", "r2"):
+            # Storage-first versions carry no GitHub release URL at submission
+            # time. After publication the Worker synthesizes the registry
+            # download URL; when a downloadUrl is present it must point at
+            # this exact version's registry download path.
+            download_url = ver.get("downloadUrl") or ""
+            if download_url:
+                parsed = urllib.parse.urlparse(download_url)
+                expected_path = f"/v1/extensions/{ext_id}/versions/{version}/download"
+                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path != expected_path:
+                    errors.append(
+                        f"{loc}.downloadUrl: storage version downloadUrl must be https://<registry-host>{expected_path}, got {download_url!r}"
+                    )
         else:
-            if parsed_url["tag"] != f"v{version}":
-                errors.append(f"{loc}.downloadUrl: release tag {parsed_url['tag']!r} must be strictly 'v{version}'")
-            if repo is not None and (parsed_url["owner"], parsed_url["repo"]) != repo:
+            parsed_url = parse_download_url(ver.get("downloadUrl", ""))
+            if parsed_url is None:
                 errors.append(
-                    f"{loc}.downloadUrl: release repository {parsed_url['owner']}/{parsed_url['repo']} "
-                    f"does not match declared repository {repo[0]}/{repo[1]}"
+                    f"{loc}.downloadUrl: must be https://github.com/<owner>/<repo>/releases/download/v<version>/<file>.cpm, got {ver.get('downloadUrl')!r}"
                 )
+            else:
+                if parsed_url["tag"] != f"v{version}":
+                    errors.append(f"{loc}.downloadUrl: release tag {parsed_url['tag']!r} must be strictly 'v{version}'")
+                if repo is not None and (parsed_url["owner"], parsed_url["repo"]) != repo:
+                    errors.append(
+                        f"{loc}.downloadUrl: release repository {parsed_url['owner']}/{parsed_url['repo']} "
+                        f"does not match declared repository {repo[0]}/{repo[1]}"
+                    )
 
         if not _SHA256_RE.match(str(ver.get("sha256", ""))):
             errors.append(f"{loc}.sha256: must be 64 lowercase hex characters")
@@ -1206,7 +1223,7 @@ def versions_to_check(entry, base_entry, mode):
 def run_validation(*, registry_dir, base_registry_dir=None, schema_path,
                    check_packages="changed", allow_crest_namespace=False,
                    allow_extension_removal=False, allow_metadata_change=False,
-                   timeout=DEFAULT_TIMEOUT_SECONDS):
+                   timeout=DEFAULT_TIMEOUT_SECONDS, package_file=None):
     errors = []
     validator = load_schema(schema_path)
     entries, load_errors, filenames = load_registry_dir(registry_dir)
@@ -1238,13 +1255,35 @@ def run_validation(*, registry_dir, base_registry_dir=None, schema_path,
             allow_metadata_change=allow_metadata_change,
         ))
 
-    for ext_id, entry in entries.items():
-        base_entry = base_entries.get(ext_id)
-        for ver in versions_to_check(entry, base_entry, check_packages):
-            if isinstance(ver, dict):
-                errors.extend(check_downloaded_package(
-                    ver.get("downloadUrl", ""), ver, entry, timeout=timeout,
-                ))
+    if package_file is not None:
+        # Authoritative staged-bytes mode (storage-first submissions): the
+        # caller supplies the exact uploaded .cpm bytes (already fetched
+        # from the Worker's authenticated internal endpoint and sha-asserted
+        # there). Reuse verify_package_bytes so size/SHA-256 and full ZIP
+        # inspection run on those bytes — never on a client-claimed URL.
+        # The registry dir must contain exactly one version in this mode
+        # (the validation workflow passes only the candidate entry).
+        targets = [(entry, ver) for entry in entries.values()
+                   for ver in (entry.get("versions") or []) if isinstance(ver, dict)]
+        if len(targets) != 1:
+            errors.append(
+                f"package-file: expected exactly one version in the registry dir, found {len(targets)}")
+        else:
+            try:
+                data = Path(package_file).read_bytes()
+            except OSError as exc:
+                errors.append(f"package-file: cannot read {package_file}: {exc}")
+            else:
+                entry, ver = targets[0]
+                errors.extend(verify_package_bytes(data, ver, entry))
+    else:
+        for ext_id, entry in entries.items():
+            base_entry = base_entries.get(ext_id)
+            for ver in versions_to_check(entry, base_entry, check_packages):
+                if isinstance(ver, dict):
+                    errors.extend(check_downloaded_package(
+                        ver.get("downloadUrl", ""), ver, entry, timeout=timeout,
+                    ))
     return errors
 
 
@@ -1264,6 +1303,10 @@ def main(argv=None):
                              "maintainer process only (trusted-infra label / dispatch, see CONTRIBUTING.md)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS,
                         help="Per-read network timeout in seconds (default 30)")
+    parser.add_argument("--package-file", default=None,
+                        help="Inspect this exact .cpm file's bytes instead of downloading "
+                             "check-packages URLs (storage-first authoritative validation; "
+                             "registry dir must contain exactly one version)")
     args = parser.parse_args(argv)
 
     errors = run_validation(
@@ -1275,6 +1318,7 @@ def main(argv=None):
         allow_extension_removal=args.allow_extension_removal,
         allow_metadata_change=args.allow_metadata_change,
         timeout=args.timeout,
+        package_file=args.package_file,
     )
     for error in errors:
         print(f"ERROR: {error}", file=sys.stderr)

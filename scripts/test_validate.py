@@ -823,5 +823,96 @@ class LocalCentralConsistencyTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class StoragePackageFileTests(unittest.TestCase):
+    """Authoritative staged-bytes gate (--package-file / run_validation)."""
+
+    def _storage_entry(self, data):
+        entry = make_entry(cpm_bytes=data)
+        ver = entry["versions"][0]
+        ver["storageProvider"] = "tigris"
+        del ver["downloadUrl"]
+        return entry
+
+    def _run(self, entry, data):
+        with tempfile.TemporaryDirectory() as td:
+            reg = Path(td) / "reg"
+            reg.mkdir()
+            (reg / f"{entry['id']}.json").write_text(json.dumps(entry))
+            pkg = Path(td) / "package.cpm"
+            pkg.write_bytes(data)
+            return v.run_validation(
+                registry_dir=str(reg), schema_path=str(SCHEMA),
+                check_packages="none", package_file=str(pkg))
+
+    def test_valid_storage_package_passes(self):
+        data = make_cpm()
+        self.assertEqual(self._run(self._storage_entry(data), data), [])
+
+    def test_traversal_entry_rejected(self):
+        data = make_cpm(extra_entries={"../evil.txt": "pwned"})
+        errors = self._run(self._storage_entry(data), data)
+        self.assertTrue(any("traversal" in e for e in errors), errors)
+
+    def test_sha_mismatch_rejected(self):
+        entry = self._storage_entry(make_cpm())
+        entry["versions"][0]["sha256"] = "0" * 64
+        errors = self._run(entry, make_cpm())
+        self.assertTrue(any("SHA-256" in e for e in errors), errors)
+
+    def test_size_mismatch_rejected(self):
+        entry = self._storage_entry(make_cpm())
+        entry["versions"][0]["sizeBytes"] += 1
+        errors = self._run(entry, make_cpm())
+        self.assertTrue(any("size" in e for e in errors), errors)
+
+    def test_multiple_versions_rejected_in_package_file_mode(self):
+        data = make_cpm()
+        entry = self._storage_entry(data)
+        entry["versions"].append(dict(entry["versions"][0], version="0.9.0"))
+        errors = self._run(entry, data)
+        self.assertTrue(any("exactly one version" in e for e in errors), errors)
+
+    def test_storage_semantics_download_url_rules(self):
+        entry = self._storage_entry(make_cpm())
+        self.assertEqual(v.validate_entry_semantics(entry, "acme.hello.json"), [])
+        entry["versions"][0]["downloadUrl"] = (
+            "https://registry.example.invalid/v1/extensions/acme.hello/versions/1.0.0/download")
+        self.assertEqual(v.validate_entry_semantics(entry, "acme.hello.json"), [])
+        entry["versions"][0]["downloadUrl"] = (
+            "https://registry.example.invalid/v1/extensions/acme.other/versions/1.0.0/download")
+        errors = v.validate_entry_semantics(entry, "acme.hello.json")
+        self.assertTrue(any("storage version downloadUrl" in e for e in errors), errors)
+
+    def test_zip_duplicate_and_case_duplicate_entries_rejected(self):
+        import warnings
+        for dup_name in ("main.js", "MAIN.JS"):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(make_cpm())) as src, \
+                    zipfile.ZipFile(buf, "w") as dst:
+                for info in src.infolist():
+                    dst.writestr(info.filename, src.read(info.filename))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    dst.writestr(dup_name, "dup")
+            _, errors = v.inspect_cpm(io.BytesIO(buf.getvalue()))
+            self.assertTrue(any("duplicat" in e.lower() for e in errors), (dup_name, errors))
+
+    def test_zip_encrypted_entry_rejected(self):
+        data = bytearray(make_cpm())
+        i = 0
+        while True:
+            i = data.find(b"PK", i)
+            if i < 0:
+                break
+            sig = bytes(data[i + 2:i + 4])
+            if sig == b"\x03\x04":
+                data[i + 6] |= 0x01  # GP flag encryption bit (local header)
+            elif sig == b"\x01\x02":
+                data[i + 8] |= 0x01  # GP flag encryption bit (central header)
+            i += 2
+        _, errors = v.inspect_cpm(io.BytesIO(bytes(data)))
+        self.assertTrue(any("encrypted" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -44,13 +44,23 @@ jobs:
               pathlib.Path(f"tmp/base/{e['id']}.json").write_text(json.dumps(e))
           PY
           python3 scripts/test_validate.py
+          # Storage-first submissions carry no downloadUrl: fetch the exact
+          # staged bytes from the Worker's authenticated internal endpoint
+          # (size/SHA-256 asserted server-side) and inspect those bytes.
+          STORAGE_PROVIDER=$(jq -r '.entry.versions[0].storageProvider // ""' tmp/candidate.json)
+          VALIDATE_MODE="--check-packages changed"
+          if [ -n "$STORAGE_PROVIDER" ]; then
+            curl -fsS -H "Authorization: Bearer $VALIDATOR_TOKEN" \
+              "$WORKER_BASE_URL/v1/internal/submissions/$SUBMISSION_ID/package" -o tmp/package.cpm
+            VALIDATE_MODE="--check-packages none --package-file tmp/package.cpm"
+          fi
           set +e
           python3 scripts/validate.py --registry-dir tmp/reg --base-registry-dir tmp/base \
-            --check-packages changed --timeout 30 > tmp/validate.log 2>&1
+            $VALIDATE_MODE --timeout 30 > tmp/validate.log 2>&1
           rc=$?
           set -e
           python3 - <<PY
-          import json, hashlib, os
+          import json, hashlib, os, pathlib
           cand = json.load(open('tmp/candidate.json'))
           log = open('tmp/validate.log').read()
           ok = $rc == 0
@@ -67,7 +77,13 @@ jobs:
             "validator_version": os.environ.get("GITHUB_SHA", ""),
             "errors": [] if ok else [l for l in log.splitlines() if l.startswith("ERROR:")][:20],
           }
-          # observed sha/size are recomputed by validate.py; on failure they stay null (errors carry detail)
+          # For storage-first submissions, report the observed sha/size of
+          # the actual inspected bytes; legacy results keep null observed.
+          pkg = pathlib.Path('tmp/package.cpm')
+          if pkg.exists():
+              data = pkg.read_bytes()
+              result['observed_sha256'] = hashlib.sha256(data).hexdigest()
+              result['observed_size_bytes'] = len(data)
           open(f"validation-result-{cand['submission_id']}.json", "w").write(json.dumps(result))
           open('tmp/result.json','w').write(json.dumps(result))
           PY

@@ -105,7 +105,6 @@
       "required": [
         "version",
         "publishedAt",
-        "downloadUrl",
         "sha256",
         "sizeBytes",
         "manifestSchemaVersion",
@@ -113,6 +112,14 @@
         "minCrestVersion",
         "changelogUrl",
         "yanked"
+      ],
+      "anyOf": [
+        {
+          "required": ["downloadUrl"]
+        },
+        {
+          "required": ["storageProvider"]
+        }
       ],
       "properties": {
         "version": {
@@ -123,9 +130,22 @@
           "format": "date-time"
         },
         "downloadUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^https://github\\.com/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+/releases/download/[^/\\s]+/[^/\\s]+\\.cpm$"
+            },
+            {
+              "type": "string",
+              "pattern": "^https://[^/\\s]+/v1/extensions/[^/\\s]+/versions/[^/\\s]+/download$"
+            }
+          ],
+          "description": "Legacy: https://github.com/<owner>/<repo>/releases/download/v<version>/<file>.cpm with the same owner/repo as 'repository' (tag strictly v<version>). Storage-first versions: absent at submission time; after publication the Worker synthesizes https://<registry-host>/v1/extensions/<id>/versions/<version>/download. Verified semantically by scripts/validate.py."
+        },
+        "storageProvider": {
           "type": "string",
-          "pattern": "^https://github\\.com/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+/releases/download/[^/\\s]+/[^/\\s]+\\.cpm$",
-          "description": "Must be https://github.com/<owner>/<repo>/releases/download/v<version>/<file>.cpm with the same owner/repo as 'repository'. Tag is strictly v<version>. Verified semantically by scripts/validate.py."
+          "enum": ["tigris", "s3", "r2"],
+          "description": "Storage-backed (upload-first) versions carry no GitHub release downloadUrl at submission time; the exact uploaded bytes are validated authoritatively before approval. Semantics enforced by scripts/validate.py."
         },
         "sha256": {
           "type": "string",
